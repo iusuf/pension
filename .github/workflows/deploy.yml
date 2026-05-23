@@ -1,0 +1,105 @@
+name: Build and Deploy Pension Service
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'backend/**'
+      - 'frontend/**'
+      - '.github/workflows/deploy.yml'
+
+jobs:
+  build-and-deploy:
+    runs-on: self-hosted
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+      with:
+        clean: true
+
+    - name: Setup Go
+      uses: actions/setup-go@v5
+      with:
+        go-version: '1.24.6'
+        cache-dependency-path: backend/go.sum
+
+    - name: Pre-download Go dependencies
+      run: |
+        cd backend
+        go mod download
+        go mod vendor
+
+    - name: Build backend Docker image
+      run: |
+        cd backend
+        docker build -t ${{ secrets.DOCKER_USERNAME }}/pension-backend:latest .
+        docker tag ${{ secrets.DOCKER_USERNAME }}/pension-backend:latest \
+          ${{ secrets.DOCKER_USERNAME }}/pension-backend:${{ github.sha }}
+
+    - name: Setup Node.js
+      uses: actions/setup-node@v4
+      with:
+        node-version: '22'
+        cache: 'npm'
+        cache-dependency-path: frontend/package-lock.json
+
+    - name: Build frontend Docker image
+      run: |
+        cd frontend
+        npm install --no-audit --prefer-offline
+        docker build \
+          --build-arg NEXT_PUBLIC_API_URL=https://pension-api.tni-services.com \
+          -t local/pension-frontend:latest .
+
+    - name: Login to Docker Hub
+      run: echo "${{ secrets.DOCKER_TOKEN }}" | docker login -u "${{ secrets.DOCKER_USERNAME }}" --password-stdin
+
+    - name: Push backend to Docker Hub
+      run: |
+        docker push ${{ secrets.DOCKER_USERNAME }}/pension-backend:latest
+        docker push ${{ secrets.DOCKER_USERNAME }}/pension-backend:${{ github.sha }}
+
+    - name: Deploy to k3s
+      run: |
+        # Backend — push to Docker Hub then import into k3s
+        docker save ${{ secrets.DOCKER_USERNAME }}/pension-backend:latest -o /tmp/pension-backend.tar
+        sudo k3s ctr -n k8s.io images import /tmp/pension-backend.tar
+        rm /tmp/pension-backend.tar
+
+        # Frontend — local image only (imagePullPolicy: Never)
+        docker save local/pension-frontend:latest -o /tmp/pension-frontend.tar
+        sudo k3s ctr -n k8s.io images import /tmp/pension-frontend.tar
+        rm /tmp/pension-frontend.tar
+
+        # Create/update k8s secrets
+        sudo kubectl delete secret pension-secrets -n tni --ignore-not-found=true
+        sudo kubectl create secret generic pension-secrets -n tni \
+          --from-literal=DATABASE_URL="${{ secrets.DATABASE_URL }}" \
+          --from-literal=AUTH_SERVICE_URL="${{ secrets.CORE_SERVICE_URL }}" \
+          --from-literal=FRONTEND_URL="https://pension.tni-services.com" \
+          --from-literal=PORT="8081"
+
+        # Apply manifests
+        sudo kubectl apply -f k8s/deployment.yaml
+        sudo kubectl apply -f k8s/service.yaml
+        sudo kubectl apply -f k8s/ingress.yaml
+
+        # Restart pods to pick up new images
+        sudo kubectl rollout restart deployment/pension-backend -n tni
+        sudo kubectl rollout restart deployment/pension-frontend -n tni
+
+        # Wait for rollout
+        sudo kubectl rollout status deployment/pension-backend -n tni --timeout=180s
+        sudo kubectl rollout status deployment/pension-frontend -n tni --timeout=180s
+
+        sudo kubectl get pods -n tni -l 'app in (pension-backend,pension-frontend)'
+
+    - name: Debug on failure
+      if: failure()
+      run: |
+        sudo kubectl get pods -n tni -l 'app in (pension-backend,pension-frontend)'
+        sudo kubectl describe pods -n tni -l 'app in (pension-backend,pension-frontend)'
+        sudo kubectl logs -n tni -l app=pension-backend --tail=100
+        sudo kubectl get events -n tni --sort-by='.lastTimestamp' | tail -20
