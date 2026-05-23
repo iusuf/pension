@@ -7,6 +7,7 @@ on:
     paths:
       - 'backend/**'
       - 'frontend/**'
+      - 'k8s/**'
       - '.github/workflows/deploy.yml'
 
 jobs:
@@ -63,43 +64,48 @@ jobs:
 
     - name: Deploy to k3s
       run: |
-        # Backend — push to Docker Hub then import into k3s
+        # Ensure pension namespace exists
+        sudo kubectl apply -f k8s/namespace.yaml
+
+        # Import images into k3s containerd
         docker save ${{ secrets.DOCKER_USERNAME }}/pension-backend:latest -o /tmp/pension-backend.tar
         sudo k3s ctr -n k8s.io images import /tmp/pension-backend.tar
         rm /tmp/pension-backend.tar
 
-        # Frontend — local image only (imagePullPolicy: Never)
         docker save local/pension-frontend:latest -o /tmp/pension-frontend.tar
         sudo k3s ctr -n k8s.io images import /tmp/pension-frontend.tar
         rm /tmp/pension-frontend.tar
 
-        # Create/update k8s secrets
-        sudo kubectl delete secret pension-secrets -n tni --ignore-not-found=true
-        sudo kubectl create secret generic pension-secrets -n tni \
+        # Create/update k8s secrets (dedicated — no TNI dependency)
+        sudo kubectl delete secret pension-secrets -n pension --ignore-not-found=true
+        sudo kubectl create secret generic pension-secrets -n pension \
           --from-literal=DATABASE_URL="${{ secrets.DATABASE_URL }}" \
-          --from-literal=AUTH_SERVICE_URL="${{ secrets.CORE_SERVICE_URL }}" \
+          --from-literal=JWT_SECRET="${{ secrets.JWT_SECRET }}" \
+          --from-literal=POSTGRES_USER="${{ secrets.POSTGRES_USER }}" \
+          --from-literal=POSTGRES_PASSWORD="${{ secrets.POSTGRES_PASSWORD }}" \
           --from-literal=FRONTEND_URL="https://pension.tni-services.com" \
           --from-literal=PORT="8081"
 
-        # Apply manifests
+        # Apply all manifests
+        sudo kubectl apply -f k8s/postgres.yaml
         sudo kubectl apply -f k8s/deployment.yaml
         sudo kubectl apply -f k8s/service.yaml
         sudo kubectl apply -f k8s/ingress.yaml
 
-        # Restart pods to pick up new images
-        sudo kubectl rollout restart deployment/pension-backend -n tni
-        sudo kubectl rollout restart deployment/pension-frontend -n tni
+        # Restart app pods to pick up new images
+        sudo kubectl rollout restart deployment/pension-backend -n pension
+        sudo kubectl rollout restart deployment/pension-frontend -n pension
 
         # Wait for rollout
-        sudo kubectl rollout status deployment/pension-backend -n tni --timeout=180s
-        sudo kubectl rollout status deployment/pension-frontend -n tni --timeout=180s
+        sudo kubectl rollout status deployment/pension-backend -n pension --timeout=180s
+        sudo kubectl rollout status deployment/pension-frontend -n pension --timeout=180s
 
-        sudo kubectl get pods -n tni -l 'app in (pension-backend,pension-frontend)'
+        sudo kubectl get pods -n pension
 
     - name: Debug on failure
       if: failure()
       run: |
-        sudo kubectl get pods -n tni -l 'app in (pension-backend,pension-frontend)'
-        sudo kubectl describe pods -n tni -l 'app in (pension-backend,pension-frontend)'
-        sudo kubectl logs -n tni -l app=pension-backend --tail=100
-        sudo kubectl get events -n tni --sort-by='.lastTimestamp' | tail -20
+        sudo kubectl get pods -n pension
+        sudo kubectl describe pods -n pension -l 'app in (pension-backend,pension-frontend)'
+        sudo kubectl logs -n pension -l app=pension-backend --tail=100
+        sudo kubectl get events -n pension --sort-by='.lastTimestamp' | tail -20

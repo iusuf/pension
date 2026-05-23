@@ -2,7 +2,7 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: pension-backend
-  namespace: tni
+  namespace: pension
 spec:
   replicas: 1
   selector:
@@ -49,7 +49,7 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: pension-frontend
-  namespace: tni
+  namespace: pension
 spec:
   replicas: 1
   selector:

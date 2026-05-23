@@ -1,4 +1,4 @@
-﻿package database
+package database
 
 import (
 	"fmt"
@@ -23,12 +23,8 @@ func Connect(dsn string) error {
 	if err != nil {
 		return fmt.Errorf("failed to connect to database: %w", err)
 	}
-
-	db.Exec("CREATE SCHEMA IF NOT EXISTS pension")
-	db.Exec("SET search_path TO pension, public")
-
 	DB = db
-	log.Println("Pension database connected (schema: pension)")
+	log.Println("Pension database connected")
 	return nil
 }
 
@@ -39,7 +35,7 @@ func GetDB() *gorm.DB {
 func GetDSN() string {
 	dsn := os.Getenv("DATABASE_URL")
 	if dsn == "" {
-		dsn = "postgres://tniuser:tnipassword@localhost:5435/tnidb?sslmode=disable&search_path=pension,public"
+		dsn = "postgres://pensionuser:pensionpassword@localhost:5436/pensiondb?sslmode=disable"
 	}
 	return dsn
 }

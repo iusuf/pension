@@ -1,67 +1,53 @@
-﻿package middleware
+package middleware
 
 import (
-	"encoding/json"
-	"fmt"
 	"net/http"
 	"os"
 	"strings"
 
 	"github.com/gin-gonic/gin"
+	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
 )
 
-type ClaimsResponse struct {
-	Valid    bool   `json:"valid"`
+type PensionClaims struct {
 	UserID   string `json:"user_id"`
 	Email    string `json:"email"`
-	TenantID string `json:"tenant_id"`
+	TenantID string `json:"tenant_id,omitempty"`
 	Role     string `json:"role"`
+	jwt.RegisteredClaims
 }
 
-// AuthMiddleware validates JWT by calling the core TNI auth-service API.
-// No shared Go packages required â€” pure HTTP call.
-func AuthMiddleware() gin.HandlerFunc {
-	authServiceURL := os.Getenv("AUTH_SERVICE_URL")
-	if authServiceURL == "" {
-		authServiceURL = "http://localhost:8080"
+func jwtSecret() []byte {
+	s := os.Getenv("JWT_SECRET")
+	if s == "" {
+		s = "changeme-pension-secret-32chars!!"
 	}
+	return []byte(s)
+}
 
+func AuthMiddleware() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		authHeader := c.GetHeader("Authorization")
 		if authHeader == "" {
-			c.JSON(http.StatusUnauthorized, gin.H{"error": "Authorization header required"})
-			c.Abort()
+			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "Authorization header required"})
+			return
+		}
+		tokenStr := strings.TrimPrefix(authHeader, "Bearer ")
+		if tokenStr == authHeader {
+			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "Bearer token required"})
 			return
 		}
 
-		token := strings.TrimPrefix(authHeader, "Bearer ")
-		if token == authHeader {
-			c.JSON(http.StatusUnauthorized, gin.H{"error": "Bearer token required"})
-			c.Abort()
-			return
-		}
-
-		req, err := http.NewRequest("GET", fmt.Sprintf("%s/api/auth/validate", authServiceURL), nil)
-		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": "Auth service unreachable"})
-			c.Abort()
-			return
-		}
-		req.Header.Set("Authorization", "Bearer "+token)
-
-		resp, err := http.DefaultClient.Do(req)
-		if err != nil || resp.StatusCode != http.StatusOK {
-			c.JSON(http.StatusUnauthorized, gin.H{"error": "Invalid or expired token"})
-			c.Abort()
-			return
-		}
-		defer resp.Body.Close()
-
-		var claims ClaimsResponse
-		if err := json.NewDecoder(resp.Body).Decode(&claims); err != nil || !claims.Valid {
-			c.JSON(http.StatusUnauthorized, gin.H{"error": "Token validation failed"})
-			c.Abort()
+		claims := &PensionClaims{}
+		token, err := jwt.ParseWithClaims(tokenStr, claims, func(t *jwt.Token) (interface{}, error) {
+			if _, ok := t.Method.(*jwt.SigningMethodHMAC); !ok {
+				return nil, jwt.ErrSignatureInvalid
+			}
+			return jwtSecret(), nil
+		})
+		if err != nil || !token.Valid {
+			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "Invalid or expired token"})
 			return
 		}
 
@@ -73,16 +59,14 @@ func AuthMiddleware() gin.HandlerFunc {
 	}
 }
 
-// TenantMiddleware injects tenant context; falls back to X-Tenant-ID header.
 func TenantMiddleware() gin.HandlerFunc {
 	return func(c *gin.Context) {
-		tenantID, _ := c.Get("tenant_id")
+		tenantID := c.GetString("tenant_id")
 		if tenantID == "" {
 			tenantID = c.GetHeader("X-Tenant-ID")
 		}
 		if tenantID == "" {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "Tenant context required"})
-			c.Abort()
+			c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": "Tenant context required"})
 			return
 		}
 		c.Set("tenant_id", tenantID)
@@ -92,7 +76,6 @@ func TenantMiddleware() gin.HandlerFunc {
 
 func RequirePermission(permission string) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		// OPA integration can be added here; pass-through for now
 		c.Next()
 	}
 }

@@ -10,10 +10,12 @@ services:
       - "8081:8081"
     environment:
       - PORT=8081
-      - DATABASE_URL=postgres://tniuser:tnipassword@postgres:5432/tnidb?sslmode=disable&search_path=pension,public
-      - AUTH_SERVICE_URL=http://tni-backend:8080
+      - DATABASE_URL=postgres://pensionuser:pensionpassword@postgres:5432/pensiondb?sslmode=disable
+      - JWT_SECRET=dev-local-secret-change-in-prod
       - FRONTEND_URL=http://localhost:3001
       - REDIS_ADDR=redis:6379
+      - TEMPORAL_HOST_PORT=temporal:7233
+      - TEMPORAL_NAMESPACE=default
     depends_on:
       postgres:
         condition: service_healthy
@@ -28,27 +30,23 @@ services:
     container_name: pension-frontend
     ports:
       - "3001:3000"
-    environment:
-      - NEXT_PUBLIC_API_URL=http://pension-backend:8081
     depends_on:
       - pension-backend
     restart: unless-stopped
 
-  # Shared infrastructure — point to existing TNI postgres/redis if running
-  # Remove these if using the shared stack from TNI-App
   postgres:
-    image: pgvector/pgvector:pg16
+    image: postgres:16-alpine
     container_name: pension-postgres
     environment:
-      POSTGRES_USER: tniuser
-      POSTGRES_PASSWORD: tnipassword
-      POSTGRES_DB: tnidb
+      POSTGRES_USER: pensionuser
+      POSTGRES_PASSWORD: pensionpassword
+      POSTGRES_DB: pensiondb
     ports:
       - "5436:5432"
     volumes:
       - pension_postgres_data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U tniuser -d tnidb"]
+      test: ["CMD-SHELL", "pg_isready -U pensionuser -d pensiondb"]
       interval: 10s
       timeout: 5s
       retries: 5
